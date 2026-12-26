@@ -119,7 +119,7 @@ class InterviewAttempt(Base):
 
 
 class CodingAttempt(Base):
-    """One isolated, two-question coding round for a user."""
+    """One user's coding attempt, which may contain one or more assigned questions."""
 
     __tablename__ = "coding_attempts"
 
@@ -138,7 +138,7 @@ class CodingAttempt(Base):
 
 
 class CodingQuestionResult(Base):
-    """Assignment and final execution result for one of an attempt's two questions."""
+    """Assignment and final execution result for one question in a coding attempt."""
 
     __tablename__ = "coding_question_results"
     __table_args__ = (

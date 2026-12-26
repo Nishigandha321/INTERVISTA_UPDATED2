@@ -190,7 +190,8 @@ def analyze_speech_delivery(answer: str, duration_seconds: float) -> dict:
     sentences = re.split(r"[.!?]+", answer)
     sentences = [s for s in sentences if s.strip()]
     avg_sentence = word_count / max(len(sentences), 1)
-    clarity = 40
+    #kept 40 earlier
+    clarity = 100  
     clarity -= filler_rate * 150
     if avg_sentence > 30:
         clarity -= avg_sentence - 30

@@ -57,11 +57,18 @@ class SearchQueryGenerator:
         # These are search terms, not interview content. Keep them deterministic:
         # this avoids up to one extra LLM call per weakness and prevents unrelated
         # company/role names from diluting a candidate-specific skill gap.
+        difficulty_tag = (
+            difficulty.strip().lower()
+            if difficulty and difficulty.strip().lower()
+            in ("beginner", "intermediate", "advanced")
+            else "intermediate"
+        )
+        
         queries = [
-            f"{concept} fundamentals",
-            f"{concept} concepts and examples",
-            f"{concept} beginner tutorial",
-            f"{concept} common mistakes",
+            f"{concept} {difficulty_tag} fundamentals",
+            f"{concept} {difficulty_tag} concepts and examples",
+            f"{concept} {difficulty_tag} tutorial",
+            f"{concept} {difficulty_tag} common mistakes",
         ]
         logger.info(f"Built {min(count, len(queries))} focused resource queries for '{concept}'")
         return queries[:count]

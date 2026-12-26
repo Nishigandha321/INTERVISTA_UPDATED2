@@ -6,8 +6,8 @@
   <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/profile-dashboard.css">
-  <link rel="stylesheet" href="/static/coding/coding.css">
-  <script>
+  <link rel="stylesheet" href="/static/coding/coding.css?v=catalogue-filters-2">
+  {% if question_id %}<script>
     window.MonacoEnvironment = {
       getWorkerUrl: function () {
         const base = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/";
@@ -17,45 +17,75 @@
     };
   </script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
-  <script defer src="/static/coding/coding.js"></script>
+  {% endif %}
+  <script defer src="/static/coding/coding.js?v=catalogue-filters-2"></script>
   <link rel="stylesheet" href="/static/sidebar.css">
   <link rel="stylesheet" href="/static/workspace-refinement.css">
   <link id="intervista-day-theme" rel="stylesheet" href="/static/light-theme.css?v=lavender-4">
   <link rel="stylesheet" href="/static/night-theme.css?v=1">
 </head>
-<body class="coding-page intervista-app has-sidebar" data-username="{{ username }}">
+<body class="coding-page intervista-app has-sidebar" data-username="{{ username }}" data-question-id="{{ question_id or '' }}">
 {% include "_sidebar.html" %}
 
 
   <main class="intervista-main coding-main">
     <header class="app-page-header coding-page-header">
-      <div><p class="eyebrow">INTERVISTA / CODING ROUND</p><h1>Coding Round</h1><p class="lede">Solve two coding questions with Python or C++ and review your results.</p></div>
-      <div id="attempt-progress" class="attempt-progress">Starting attempt…</div>
+      <div><p class="eyebrow">INTERVISTA / CODING ROUND</p><h1>{% if question_id %}Solve a coding question{% else %}Coding Round{% endif %}</h1><p class="lede">{% if question_id %}Solve the selected problem in your preferred language.{% else %}Browse questions by topic and choose one to solve.{% endif %}</p></div>
+      {% if question_id %}<div id="attempt-progress" class="attempt-progress" hidden></div>{% endif %}
+      {% if question_id %}<a id="back-to-questions" class="secondary-button" href="/coding{% if request.query_params.get('topic') %}#{{ request.query_params.get('topic') }}{% endif %}">Back to Questions</a>{% endif %}
     </header>
     <div id="coding-error" class="coding-alert" role="alert" hidden></div>
-    <section class="coding-workspace">
+    {% if not question_id %}<section id="question-browser" class="app-panel question-browser">
+      <div class="catalogue-intro"><div><p class="coding-eyebrow">QUESTION BANK</p><h2>Choose a coding question</h2><p>Open a topic to explore its questions.</p></div><span id="question-count" class="question-count"></span></div>
+      <div class="catalogue-filters" role="search">
+        <div class="filter-search-row">
+          <div class="filter-field filter-search-field">
+            <label for="question-search">Search questions</label>
+            <div class="catalogue-search">
+              <input id="question-search" type="search" placeholder="Search titles, topics or problem descriptions" autocomplete="off">
+              <button id="clear-question-search" type="button" aria-label="Clear search text">Clear</button>
+            </div>
+          </div>
+        </div>
+        <div class="filter-controls-row">
+          <div class="filter-field">
+            <label for="topic-filter">Topic</label>
+            <select id="topic-filter"><option value="">All Topics</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="difficulty-filter">Difficulty</label>
+            <select id="difficulty-filter"><option value="">All Difficulties</option></select>
+          </div>
+          <button id="reset-question-filters" type="button">Reset filters</button>
+        </div>
+      </div>
+      <div id="question-list" class="question-list" aria-live="polite"></div>
+    </section>{% endif %}
+    {% if question_id %}<section id="coding-workspace" class="coding-workspace">
       <article class="app-panel problem-pane">
-        <div class="problem-title-row"><div><p id="question-position" class="coding-eyebrow">QUESTION</p><h2 id="question-title">Loading question…</h2></div><span id="question-difficulty" class="difficulty-pill"></span></div>
+        <div class="problem-title-row"><div><p id="question-position" class="coding-eyebrow">QUESTION</p><h2 id="question-title"></h2></div><span id="question-difficulty" class="difficulty-pill"></span></div>
         <p id="question-topic" class="topic-label"></p>
         <section class="problem-section"><h3>Problem</h3><div id="question-description" class="problem-copy"></div></section>
-        <section class="problem-section"><h3>Constraints</h3><div id="question-constraints" class="problem-copy"></div></section>
         <div class="format-grid">
           <section class="problem-section"><h3>Input Format</h3><div id="question-input-format" class="problem-copy"></div></section>
           <section class="problem-section"><h3>Output Format</h3><div id="question-output-format" class="problem-copy"></div></section>
         </div>
-        <section class="problem-section example-section"><h3>Examples</h3><div id="question-examples" class="question-examples"></div></section>
+        <section class="problem-section"><h3>Constraints</h3><div id="question-constraints" class="problem-copy"></div></section>
+        <section class="problem-section example-section"><h3>Example</h3><div id="question-examples" class="question-examples"></div></section>
       </article>
 
       <article class="app-panel editor-pane">
-        <div class="editor-toolbar"><label for="language-select">Language</label><select id="language-select"><option value="cpp">C++</option><option value="python">Python</option></select><span id="execution-counter">0 / 2 submissions</span></div>
-        <div id="monaco-editor" class="monaco-editor">Loading Monaco Editor…</div>
-        <div class="editor-actions"><button id="run-code" class="secondary-button" type="button">Run Code</button><button id="submit-code" class="primary-button" type="button">Submit Question</button></div>
+        <div class="editor-toolbar"><label for="language-select">Language</label><select id="language-select" disabled><option value="cpp">C++</option><option value="python">Python</option></select><span id="execution-counter">0 / 2 submissions</span></div>
+        <div id="monaco-editor" class="monaco-editor" aria-label="Code editor"></div>
+        <div class="editor-actions"><button id="run-code" class="secondary-button" type="button" disabled>Run Code</button><button id="submit-code" class="primary-button" type="button" disabled>Submit Question</button></div>
         <div id="execution-status" class="execution-status" aria-live="polite"></div>
         <section class="execution-results"><div class="panel-title"><h2>Execution Results</h2><p>Compare your output with the required format.</p></div><div id="test-results" class="test-results"><p class="muted-copy">Run your code to see per-test results.</p></div></section>
       </article>
-    </section>
+    </section>{% endif %}
   </main>
+  {% if question_id %}
   <script>require.config({paths:{vs:"https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs"}});</script>
+  {% endif %}
 <script src="/static/sidebar.js" defer></script>
 </body>
 </html>

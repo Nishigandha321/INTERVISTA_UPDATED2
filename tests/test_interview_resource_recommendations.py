@@ -26,7 +26,7 @@ class InterviewResourceRecommendationTests(unittest.TestCase):
         queries = immediate_result(generator.generate_queries(
             "Java basics", role="PDI Analyst", count=4, company="Deloitte", difficulty="beginner"
         ))
-        self.assertEqual(queries[0], "Java basics fundamentals")
+        self.assertEqual(queries[0], "Java basics beginner fundamentals")
         self.assertEqual(len(queries), 4)
         self.assertTrue(all("Deloitte" not in query and "PDI Analyst" not in query for query in queries))
 

@@ -57,6 +57,31 @@ def load_question_bank() -> list[dict[str, Any]]:
                 case.get("expected_output"), str
             ):
                 raise CodingDatasetError("The coding question bank contains an invalid test case.")
+        examples = question.get("examples")
+        if examples is not None:
+            public_pairs = {
+                (case["input"], case["expected_output"])
+                for case in cases
+                if case.get("is_sample") is True
+            }
+            if not isinstance(examples, list) or len(examples) < 2:
+                raise CodingDatasetError(f"Coding question {question_id} must contain at least two examples.")
+            example_inputs = set()
+            for example in examples:
+                if (
+                    not isinstance(example, dict)
+                    or not isinstance(example.get("input"), str)
+                    or not example["input"].strip()
+                    or not isinstance(example.get("output"), str)
+                    or not isinstance(example.get("explanation"), str)
+                    or not example["explanation"].strip()
+                ):
+                    raise CodingDatasetError(f"Coding question {question_id} contains an invalid example.")
+                if (example["input"], example["output"]) not in public_pairs:
+                    raise CodingDatasetError(f"Coding question {question_id} example is not a public test case.")
+                if example["input"] in example_inputs:
+                    raise CodingDatasetError(f"Coding question {question_id} repeats an example input.")
+                example_inputs.add(example["input"])
     return data
 
 
@@ -74,8 +99,15 @@ def select_question_ids(excluded_question_ids: set[int] | None = None) -> list[i
 
 
 def public_question(question: dict[str, Any]) -> dict[str, Any]:
-    """Allowlist the prompt and its first public sample while an attempt is active."""
+    """Allowlist the prompt and public examples while an attempt is active."""
     public = {field: question[field] for field in QUESTION_FIELDS}
+    prompt_examples = question.get("examples")
+    if isinstance(prompt_examples, list) and prompt_examples:
+        public["examples"] = [
+            {"input": item["input"], "output": item["output"], "explanation": item["explanation"]}
+            for item in prompt_examples
+        ]
+        return public
     cases = question.get("test_cases") or []
     public_cases = [case for case in cases if case.get("is_sample") is True][:PUBLIC_TEST_CASES]
     if public_cases:

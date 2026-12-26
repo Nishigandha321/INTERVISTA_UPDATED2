@@ -40,14 +40,19 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 MAX_SOURCE_BYTES = 32 * 1024
 MAX_INPUT_BYTES = 16 * 1024
+MAX_EXECUTIONS_PER_QUESTION = 3
+MAX_EXECUTIONS_PER_ATTEMPT = 6
 MAX_SUBMISSIONS_PER_QUESTION = 2
 CODING_LOCKS: dict[int, asyncio.Lock] = {}
 
 
-def _question_response(question: dict[str, Any], row: CodingQuestionResult) -> dict[str, Any]:
+def _question_response(
+    question: dict[str, Any], row: CodingQuestionResult, total_questions: int = 2
+) -> dict[str, Any]:
     response = {
         "question": public_question(question),
         "question_order": row.question_order,
+        "total_questions": total_questions,
         "execution_count": row.execution_count,
         "submission_count": row.submission_count,
         "submission_limit": MAX_SUBMISSIONS_PER_QUESTION,
@@ -128,7 +133,7 @@ def _attempt_progress(db: Session, attempt: CodingAttempt) -> dict[str, Any]:
         "attempt_execution_count": attempt.execution_count,
         "submission_count": row.submission_count,
         "submission_limit": MAX_SUBMISSIONS_PER_QUESTION,
-        **_question_response(question, row),
+        **_question_response(question, row, attempt.total_questions),
     }
 
 
@@ -219,6 +224,7 @@ def _reserve_execution(
             CodingAttempt.id == attempt_id,
             CodingAttempt.user_id == user_id,
             CodingAttempt.status == "in_progress",
+            CodingAttempt.execution_count < MAX_EXECUTIONS_PER_ATTEMPT,
         )
         .update({CodingAttempt.execution_count: CodingAttempt.execution_count + 1}, synchronize_session=False)
     )
@@ -228,6 +234,7 @@ def _reserve_execution(
             CodingQuestionResult.id == question_row_id,
             CodingQuestionResult.coding_attempt_id == attempt_id,
             CodingQuestionResult.submitted_at.is_(None),
+            CodingQuestionResult.execution_count < MAX_EXECUTIONS_PER_QUESTION,
             or_(CodingQuestionResult.source_hash.is_(None), CodingQuestionResult.source_hash == source_hash),
         )
         .update({
@@ -305,13 +312,13 @@ async def _run_or_submit(
             except (CodingExecutionConfigurationError, CodingExecutionError) as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+            _reserve_execution(db, attempt.id, row.id, user.id, source_hash, source_code, language)
+            db.refresh(attempt)
+            db.refresh(row)
             for index, case in enumerate(question["test_cases"]):
                 current = results[index]
                 if not current.get("retryable") and current.get("status") != "Not Run":
                     continue
-                _reserve_execution(db, attempt.id, row.id, user.id, source_hash, source_code, language)
-                db.refresh(attempt)
-                db.refresh(row)
                 try:
                     execution = await coding_execution_service.execute(execution_source, language, case["input"])
                     results[index] = evaluate_execution(index + 1, execution, case["expected_output"])
@@ -403,7 +410,7 @@ async def _run_or_submit(
         if next_row is None:
             attempt.status = "completed"
             attempt.completed_at = datetime.utcnow()
-            attempt.overall_score = round(attempt.passed_test_cases * 100.0 / (2 * TOTAL_TEST_CASES), 2)
+            attempt.overall_score = round(attempt.passed_test_cases * 100.0 / max(1, attempt.total_test_cases), 2)
             db.add(row)
             db.add(attempt)
             db.commit()
@@ -422,7 +429,7 @@ async def _run_or_submit(
             db.commit()
         response["completed"] = False
         response["next"] = {
-            **_question_response(next_question, next_row),
+            **_question_response(next_question, next_row, attempt.total_questions),
             "attempt_execution_count": attempt.execution_count,
         }
         return JSONResponse(content=response)
@@ -443,7 +450,19 @@ def create_coding_router(
 
     @router.get("/coding", response_class=HTMLResponse)
     def coding_page(request: Request, user=Depends(require_user)):
-        return templates.TemplateResponse(request, "coding_round.html", {"request": request, "username": user.username})
+        return templates.TemplateResponse(request, "coding_round.html", {"request": request, "username": user.username, "question_id": None})
+
+    @router.get("/coding/solve/{question_id}", response_class=HTMLResponse)
+    def coding_solve_page(request: Request, question_id: int, user=Depends(require_user)):
+        try:
+            question = find_question(question_id)
+        except CodingDatasetError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if question is None:
+            raise HTTPException(status_code=404, detail="Coding question not found.")
+        return templates.TemplateResponse(request, "coding_round.html", {
+            "request": request, "username": user.username, "question_id": question_id,
+        })
 
     @router.get("/api/coding/questions")
     def coding_questions(user=Depends(require_user)):
@@ -451,7 +470,16 @@ def create_coding_router(
             questions = load_question_bank()
         except CodingDatasetError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return [{"id": q["id"], "title": q["title"], "difficulty": q["difficulty"], "topic": q["topic"]} for q in questions]
+        return [
+            {
+                "id": q["id"],
+                "title": q["title"],
+                "difficulty": q["difficulty"],
+                "topic": q["topic"],
+                "description": q["description"],
+            }
+            for q in questions
+        ]
 
     @router.get("/api/coding/questions/{question_id}")
     def coding_question(question_id: int, user=Depends(require_user)):
@@ -464,17 +492,46 @@ def create_coding_router(
         return public_question(question)
 
     @router.post("/api/coding/attempt/start")
-    def start_attempt(db: Session = Depends(get_db), user=Depends(require_user)):
-        active = (
+    async def start_attempt(request: Request, db: Session = Depends(get_db), user=Depends(require_user)):
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Invalid question selection.")
+        selected_id = payload.get("question_id")
+        selected_question = None
+        if selected_id is not None:
+            if isinstance(selected_id, bool) or not isinstance(selected_id, int):
+                raise HTTPException(status_code=422, detail="Choose a valid coding question.")
+            try:
+                selected_question = find_question(selected_id)
+            except CodingDatasetError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            if selected_question is None:
+                raise HTTPException(status_code=404, detail="Coding question not found.")
+
+        active_query = db.query(CodingAttempt).filter(
+            CodingAttempt.user_id == user.id, CodingAttempt.status == "in_progress"
+        ).order_by(CodingAttempt.created_at.desc())
+        active = active_query.first() if selected_question is None else (
             db.query(CodingAttempt)
-            .filter(CodingAttempt.user_id == user.id, CodingAttempt.status == "in_progress")
+            .join(CodingQuestionResult, CodingQuestionResult.coding_attempt_id == CodingAttempt.id)
+            .filter(
+                CodingAttempt.user_id == user.id,
+                CodingAttempt.status == "in_progress",
+                CodingQuestionResult.question_id == selected_id,
+            )
             .order_by(CodingAttempt.created_at.desc())
             .first()
         )
         if active:
             rows = db.query(CodingQuestionResult).filter_by(coding_attempt_id=active.id).all()
-            if len(rows) != 2:
+            if len(rows) != active.total_questions:
                 raise HTTPException(status_code=503, detail="The active Coding Round is incomplete. Please contact support.")
+            current = _current_question(db, active)
+            if selected_question is not None and current and current.question_id != selected_id:
+                raise HTTPException(status_code=409, detail="Finish the active legacy Coding Round question before opening its next assigned question.")
             return _attempt_progress(db, active)
 
         try:
@@ -492,11 +549,16 @@ def create_coding_router(
                     .filter(CodingQuestionResult.coding_attempt_id == previous_attempt.id)
                     .all()
                 }
-            question_ids = select_question_ids(previous_question_ids)
+            question_ids = [selected_id] if selected_question is not None else select_question_ids(previous_question_ids)
         except CodingDatasetError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-        attempt = CodingAttempt(user_id=user.id, total_questions=2, total_test_cases=2 * TOTAL_TEST_CASES, status="in_progress")
+        attempt = CodingAttempt(
+            user_id=user.id,
+            total_questions=len(question_ids),
+            total_test_cases=len(question_ids) * TOTAL_TEST_CASES,
+            status="in_progress",
+        )
         db.add(attempt)
         db.flush()
         for order, question_id in enumerate(question_ids, start=1):
